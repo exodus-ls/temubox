@@ -1,0 +1,415 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <title>航空板箱号核查工具</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <style>
+    :root {
+      font-family:"Segoe UI","PingFang SC","Microsoft Yahei",sans-serif;
+      color-scheme:light dark;
+      --bg:#f5f5f5;
+      --card:#ffffff;
+      --border:#d9d9d9;
+      --primary:#1e88e5;
+      --shadow:0 6px 16px rgba(0,0,0,0.08);
+    }
+    *{box-sizing:border-box;}
+    body{
+      margin:0;
+      min-height:100vh;
+      background:var(--bg);
+    }
+    header{
+      background:var(--primary);
+      color:#fff;
+      padding:1rem;
+      text-align:center;
+    }
+    main{
+      max-width:960px;
+      margin:1rem auto 2rem;
+      padding:0 1rem;
+    }
+    .card{
+      background:var(--card);
+      border:1px solid var(--border);
+      border-radius:12px;
+      padding:1.4rem;
+      margin-bottom:1rem;
+      box-shadow:var(--shadow);
+    }
+    h1,h2,h3{margin-top:0;}
+    .file-label{
+      display:inline-flex;
+      align-items:center;
+      justify-content:center;
+      padding:0.65rem 1.4rem;
+      background:var(--primary);
+      color:#fff;
+      border-radius:8px;
+      cursor:pointer;
+      font-weight:600;
+    }
+    .file-label input{display:none;}
+    .tip{
+      margin-top:0.5rem;
+      color:#666;
+      font-size:0.9rem;
+    }
+    button{
+      border:none;
+      background:var(--primary);
+      color:#fff;
+      border-radius:8px;
+      padding:0.65rem 1.2rem;
+      cursor:pointer;
+      font-size:1rem;
+      transition:opacity .2s ease;
+    }
+    button:disabled{
+      opacity:0.5;
+      cursor:not-allowed;
+    }
+    .scanner-controls{
+      display:flex;
+      gap:0.5rem;
+      flex-wrap:wrap;
+    }
+    .scanner-view{
+      width:100%;
+      height:280px;
+      background:#000;
+      margin-top:0.8rem;
+      border-radius:12px;
+      overflow:hidden;
+      position:relative;
+    }
+    .scanner-view video,
+    .scanner-view canvas{
+      width:100%!important;
+      height:100%!important;
+      object-fit:cover;
+    }
+    .manual-input{
+      margin-top:1rem;
+      display:flex;
+      gap:0.6rem;
+      flex-wrap:wrap;
+    }
+    .manual-input input{
+      flex:1;
+      min-width:200px;
+      padding:0.6rem 0.8rem;
+      border:1px solid var(--border);
+      border-radius:8px;
+      font-size:1rem;
+    }
+    .stats{
+      display:flex;
+      gap:1.5rem;
+      flex-wrap:wrap;
+      font-size:1.05rem;
+    }
+    .tables{
+      display:flex;
+      gap:1rem;
+      flex-wrap:wrap;
+      margin-top:1rem;
+    }
+    .tables>div{
+      flex:1;
+      min-width:260px;
+    }
+    ul{
+      margin:0;
+      padding:0;
+      list-style:none;
+      border:1px solid var(--border);
+      border-radius:10px;
+      max-height:260px;
+      overflow-y:auto;
+    }
+    li{
+      padding:0.45rem 0.7rem;
+      border-bottom:1px solid var(--border);
+      font-size:0.95rem;
+    }
+    li:last-child{border-bottom:none;}
+    @media(max-width:600px){
+      .scanner-view{height:220px;}
+      .stats{flex-direction:column;}
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>航空板箱号核查工具</h1>
+  </header>
+
+  <main>
+    <section class="card">
+      <h2>1. 导入箱号清单</h2>
+      <label class="file-label">
+        <input type="file" id="fileInput" accept=".xlsx,.xls,.csv" />
+        选择 Excel / CSV
+      </label>
+      <p class="tip">提示：第一列为箱号，导入新清单会清空旧数据。</p>
+    </section>
+
+    <section class="card">
+      <h2>2. 扫描或输入箱号</h2>
+      <div class="scanner-controls">
+        <button id="startScanner">开启摄像头扫描</button>
+        <button id="stopScanner" disabled>关闭摄像头</button>
+      </div>
+      <div id="scanner" class="scanner-view"></div>
+      <div class="manual-input">
+        <input type="text" id="manualInput" placeholder="手动输入或扫码枪回车" autocomplete="off" />
+        <button id="addManual">添加</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>3. 状态面板</h2>
+      <div class="stats">
+        <p>总箱数：<strong id="totalCount">0</strong></p>
+        <p>已核对：<strong id="checkedCount">0</strong></p>
+        <p>缺失：<strong id="missingCount">0</strong></p>
+      </div>
+
+      <div class="tables">
+        <div>
+          <h3>缺失箱</h3>
+          <ul id="missingList"></ul>
+        </div>
+        <div>
+          <h3>已核对</h3>
+          <ul id="checkedList"></ul>
+        </div>
+      </div>
+
+      <button id="exportCsv">导出结果 CSV</button>
+    </section>
+  </main>
+
+  <script src="https://cdn.jsdelivr.net/npm/@ericblade/quagga2@1.2.6/dist/quagga.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+  <script>
+    document.addEventListener('DOMContentLoaded', () => {
+      const state = {
+        expected: new Set(),
+        checked: new Set()
+      };
+
+      const els = {
+        fileInput: document.getElementById('fileInput'),
+        totalCount: document.getElementById('totalCount'),
+        checkedCount: document.getElementById('checkedCount'),
+        missingCount: document.getElementById('missingCount'),
+        missingList: document.getElementById('missingList'),
+        checkedList: document.getElementById('checkedList'),
+        manualInput: document.getElementById('manualInput'),
+        addManual: document.getElementById('addManual'),
+        startScanner: document.getElementById('startScanner'),
+        stopScanner: document.getElementById('stopScanner'),
+        exportCsv: document.getElementById('exportCsv'),
+        scanner: document.getElementById('scanner')
+      };
+
+      const resetState = () => {
+        state.expected.clear();
+        state.checked.clear();
+        updateUI();
+      };
+
+      const updateUI = () => {
+        els.totalCount.textContent = state.expected.size;
+        els.checkedCount.textContent = state.checked.size;
+        const missing = [...state.expected].filter(code => !state.checked.has(code));
+        els.missingCount.textContent = missing.length;
+        els.missingList.innerHTML = missing.map(code => `<li>${code}</li>`).join('');
+        els.checkedList.innerHTML = [...state.checked].map(code => `<li>${code}</li>`).join('');
+      };
+
+      const normalize = code => code?.trim()?.toUpperCase() || '';
+
+      const addExpected = list => {
+        list.forEach(code => {
+          const normalized = normalize(code);
+          if (normalized) state.expected.add(normalized);
+        });
+        updateUI();
+      };
+
+      const markChecked = code => {
+        const normalized = normalize(code);
+        if (!normalized) return;
+        if (!state.expected.size) {
+          alert('请先导入箱号清单');
+          return;
+        }
+        if (state.expected.has(normalized)) {
+          if (!state.checked.has(normalized)) {
+            state.checked.add(normalized);
+            updateUI();
+            navigator.vibrate?.(60); // 成功震动提示
+          }
+        } else {
+          alert(`【${normalized}】不在清单中`);
+        }
+      };
+
+      // 导入文件
+      els.fileInput.addEventListener('change', async event => {
+        const file = event.target.files?.[0];
+        if (!file) return;
+        if (state.expected.size || state.checked.size) {
+          const confirmed = confirm('导入新清单将清空当前数据，继续吗？');
+          if (!confirmed) {
+            event.target.value = '';
+            return;
+          }
+        }
+        try {
+          const data = await file.arrayBuffer();
+          const workbook = XLSX.read(data);
+          const firstSheet = workbook.Sheets[workbook.SheetNames[0]];
+          const json = XLSX.utils.sheet_to_json(firstSheet, { header: 1, raw: false });
+          const codes = json.flat().filter(cell => cell !== undefined && cell !== null && cell !== '');
+          resetState();
+          addExpected(codes);
+        } catch (err) {
+          console.error(err);
+          alert('读取文件失败，请确认格式是否正确。');
+        } finally {
+          event.target.value = '';
+        }
+      });
+
+      // 手动输入
+      const handleManual = () => {
+        markChecked(els.manualInput.value);
+        els.manualInput.value = '';
+        els.manualInput.focus();
+      };
+
+      els.manualInput.addEventListener('keydown', e => {
+        if (e.key === 'Enter') handleManual();
+      });
+      els.addManual.addEventListener('click', handleManual);
+
+      // 摄像头扫描
+      let quaggaRunning = false;
+      let lastDetected = '';
+      let lastDetectedAt = 0;
+
+      const quaggaConfig = {
+        inputStream: {
+          type: 'LiveStream',
+          target: els.scanner,
+          constraints: {
+            facingMode: 'environment',
+            width: { ideal: 1280 },
+            height: { ideal: 720 },
+            aspectRatio: { min: 1, max: 2 }
+          },
+          area: {
+            top: "15%",
+            right: "15%",
+            left: "15%",
+            bottom: "15%"
+          }
+        },
+        decoder: {
+          readers: [
+            'code_128_reader',
+            'code_39_reader',
+            'ean_reader',
+            'ean_13_reader'
+          ],
+          multiple: false
+        },
+        locate: true,
+        frequency: 8,
+        numOfWorkers: navigator.hardwareConcurrency
+          ? Math.max(1, navigator.hardwareConcurrency - 1)
+          : 1,
+        debug: {
+          drawBoundingBox: true,
+          showFrequency: true,
+          drawScanline: true,
+          showPattern: true
+        }
+      };
+
+      const handleDetected = result => {
+        const code = result?.codeResult?.code;
+        if (!code) return;
+        const now = Date.now();
+        if (code === lastDetected && now - lastDetectedAt < 800) return; // 防重复
+        lastDetected = code;
+        lastDetectedAt = now;
+        markChecked(code);
+      };
+
+      els.startScanner.addEventListener('click', () => {
+        if (quaggaRunning) return;
+        if (!navigator.mediaDevices?.getUserMedia) {
+          alert('当前设备或浏览器不支持摄像头调用');
+          return;
+        }
+        Quagga.init(quaggaConfig, err => {
+          if (err) {
+            console.error(err);
+            alert('无法启动摄像头：' + err.message);
+            return;
+          }
+          Quagga.offDetected(handleDetected);
+          Quagga.onDetected(handleDetected);
+          Quagga.start();
+          quaggaRunning = true;
+          els.startScanner.disabled = true;
+          els.stopScanner.disabled = false;
+        });
+      });
+
+      els.stopScanner.addEventListener('click', () => {
+        if (!quaggaRunning) return;
+        Quagga.stop();
+        quaggaRunning = false;
+        els.startScanner.disabled = false;
+        els.stopScanner.disabled = true;
+      });
+
+      window.addEventListener('beforeunload', () => {
+        if (quaggaRunning) Quagga.stop();
+      });
+
+      // 导出 CSV
+      els.exportCsv.addEventListener('click', () => {
+        if (!state.expected.size) {
+          alert('暂无数据可导出，请先导入清单。');
+          return;
+        }
+        const missing = [...state.expected].filter(code => !state.checked.has(code));
+        const rows = [
+          ['类型', '箱号'],
+          ...[...state.checked].map(code => ['已核对', code]),
+          ...missing.map(code => ['缺失', code])
+        ];
+        const csv = rows.map(row => row.map(cell => `"${cell}"`).join(',')).join('\n');
+        const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `air-cargo-check-${Date.now()}.csv`;
+        a.click();
+        URL.revokeObjectURL(url);
+      });
+
+      updateUI();
+    });
+  </script>
+</body>
+</html>
